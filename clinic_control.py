@@ -18,6 +18,7 @@ BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
 BOT_DIR = BASE_DIR / "whatsapp-bot"
 AUTH_DIR = BOT_DIR / "auth_info"
+MAX_LOG_LINES = 5000
 
 FIELD_ORDER = [
     "CLINIC_PHONE",
@@ -300,7 +301,7 @@ class ClinicControlApp(Tk):
         ttk.Label(voice, text="TTS provider").grid(row=0, column=0, sticky="w", padx=6, pady=5)
         provider = StringVar(value=self.env_values.get("TTS_PROVIDER", "piper"))
         self.vars["TTS_PROVIDER"] = provider
-        ttk.Combobox(voice, textvariable=provider, values=["auto", "chatterbox", "qwen3", "piper"], state="readonly", width=25).grid(row=0, column=1, sticky="w", padx=6, pady=5)
+        ttk.Combobox(voice, textvariable=provider, values=["auto", "chatterbox", "piper"], state="readonly", width=25).grid(row=0, column=1, sticky="w", padx=6, pady=5)
 
         audio_text = BooleanVar(value=self.env_values.get("SEND_AUDIO_REPLIES_FOR_TEXT", "false").lower() in ("1", "true", "yes", "on"))
         self.vars["SEND_AUDIO_REPLIES_FOR_TEXT"] = audio_text
@@ -455,12 +456,20 @@ class ClinicControlApp(Tk):
         self.log_queue.put(f"[{name}] stopped with code {proc.poll()}\n")
 
     def _drain_logs(self):
+        added = False
         while True:
             try:
                 line = self.log_queue.get_nowait()
             except queue.Empty:
                 break
             self.log_text.insert("end", line)
+            added = True
+        if added:
+            # Keep only the most recent lines; an ever-growing log made the panel
+            # slower and slower when left running for days.
+            line_count = int(self.log_text.index("end-1c").split(".")[0])
+            if line_count > MAX_LOG_LINES:
+                self.log_text.delete("1.0", f"{line_count - MAX_LOG_LINES}.0")
             self.log_text.see("end")
         self.after(200, self._drain_logs)
 

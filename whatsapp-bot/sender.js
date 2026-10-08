@@ -4,13 +4,85 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 const execFileAsync = promisify(execFile);
 
+const MSG_QUEUE = [];
+let queueProcessing = false;
+const SEND_INTERVAL_MS = 1500;
+const MAX_RETRIES = 3;
+// A single hung sendMessage() used to block this queue forever, silently
+// swallowing every later reply. Every send now has a hard deadline.
+const SEND_TIMEOUT_MS = 60000;
+const MEDIA_SEND_TIMEOUT_MS = 120000;
+const MEDIA_UPLOAD_TIMEOUT_MS = 90000;
+const WAIT_FOR_SOCKET_MS = 60000;
+
+// The live socket, set by index.js on every (re)connect. Queued messages are
+// sent through whichever socket is live when their turn comes, not the one
+// that was current when they were queued (which may be dead by then).
+let activeSock = null;
+
+function setActiveSocket(sock) {
+    activeSock = sock;
+}
+
+function withTimeout(promise, ms, label) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function waitForSocket(fallback) {
+    const deadline = Date.now() + WAIT_FOR_SOCKET_MS;
+    while (!activeSock && Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 1000));
+    }
+    return activeSock || fallback;
+}
+
 function toJid(phone) {
     if (phone.includes('@')) return phone;
     return `${phone}@s.whatsapp.net`;
 }
 
+async function processQueue() {
+    if (queueProcessing) return;
+    queueProcessing = true;
+    while (MSG_QUEUE.length > 0) {
+        const entry = MSG_QUEUE.shift();
+        const { sock, jid, sendFn, label, retries, timeoutMs } = entry;
+        for (let attempt = 1; attempt <= retries; attempt++) {
+            try {
+                const liveSock = await waitForSocket(sock);
+                await withTimeout(sendFn(liveSock), timeoutMs, `${label} to ${jid}`);
+                break;
+            } catch (err) {
+                const isRateLimit = err.message && (err.message.includes('rate') || err.message.includes('429') || err.message.includes('too fast'));
+                if (attempt < retries) {
+                    const backoff = isRateLimit ? 5000 * attempt : 1000 * attempt;
+                    console.log(`[queue] ${label} to ${jid} failed (${attempt}/${retries}), retrying in ${backoff}ms: ${err.message}`);
+                    await new Promise(r => setTimeout(r, backoff));
+                } else {
+                    console.error(`[queue] ${label} to ${jid} failed after ${retries} attempts: ${err.message}`);
+                }
+            }
+        }
+        await new Promise(r => setTimeout(r, SEND_INTERVAL_MS));
+    }
+    queueProcessing = false;
+}
+
+function enqueue(sock, jid, sendFn, label, retries = MAX_RETRIES, timeoutMs = SEND_TIMEOUT_MS) {
+    MSG_QUEUE.push({ sock, jid, sendFn, label, retries, timeoutMs });
+    processQueue().catch(err => {
+        console.error('[queue] Queue processor crashed:', err.message);
+        queueProcessing = false;
+    });
+}
+
 async function sendText(sock, phone, text) {
-    await sock.sendMessage(toJid(phone), { text: text });
+    const jid = toJid(phone);
+    enqueue(sock, jid, (s) => s.sendMessage(jid, { text }), 'text', 2);
 }
 
 async function convertToOggOpus(inputPath) {
@@ -52,6 +124,7 @@ async function sendAudio(sock, phone, audioPath) {
         throw new Error(`Audio file not found: ${audioPath}`);
     }
 
+    const jid = toJid(phone);
     let sendPath = audioPath;
     const ext = path.extname(audioPath).toLowerCase();
 
@@ -65,22 +138,20 @@ async function sendAudio(sock, phone, audioPath) {
             console.warn(`[sender] OGG conversion failed, sending as regular audio (not PTT)`);
             const audioBuffer = fs.readFileSync(audioPath);
             const mimeMap = { '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4' };
-            await sock.sendMessage(toJid(phone), {
-                audio: audioBuffer,
-                mimetype: mimeMap[ext] || 'audio/wav',
-                ptt: false,
-            });
+            enqueue(sock, jid,
+                (s) => s.sendMessage(jid, { audio: audioBuffer, mimetype: mimeMap[ext] || 'audio/wav', ptt: false }, { mediaUploadTimeoutMs: MEDIA_UPLOAD_TIMEOUT_MS }),
+                'audio', 3, MEDIA_SEND_TIMEOUT_MS
+            );
             return;
         }
     }
 
     const audioBuffer = fs.readFileSync(sendPath);
 
-    await sock.sendMessage(toJid(phone), {
-        audio: audioBuffer,
-        mimetype: 'audio/ogg; codecs=opus',
-        ptt: true,
-    });
+    enqueue(sock, jid,
+        (s) => s.sendMessage(jid, { audio: audioBuffer, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { mediaUploadTimeoutMs: MEDIA_UPLOAD_TIMEOUT_MS }),
+        'audio', 3, MEDIA_SEND_TIMEOUT_MS
+    );
 
     if (sendPath !== audioPath) {
         try { fs.unlinkSync(sendPath); } catch (e) {}
@@ -88,6 +159,7 @@ async function sendAudio(sock, phone, audioPath) {
 }
 
 async function sendButtons(sock, phone, text, buttons) {
+    const jid = toJid(phone);
     const buttonParams = buttons.map((label, index) => ({
         buttonId: `btn_${index + 1}`,
         buttonText: { displayText: label },
@@ -100,7 +172,42 @@ async function sendButtons(sock, phone, text, buttons) {
         headerType: 1,
     };
 
-    await sock.sendMessage(toJid(phone), buttonMessage);
+    enqueue(sock, jid,
+        (s) => s.sendMessage(jid, buttonMessage),
+        'buttons', 2
+    );
 }
 
-export { sendText, sendAudio, sendButtons };
+async function sendDocument(sock, phone, filePath, fileName, caption) {
+    if (!fs.existsSync(filePath)) {
+        throw new Error(`Document file not found: ${filePath}`);
+    }
+
+    const jid = toJid(phone);
+    const docBuffer = fs.readFileSync(filePath);
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeMap = {
+        '.pdf': 'application/pdf',
+        '.doc': 'application/msword',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        '.xls': 'application/vnd.ms-excel',
+    };
+    const mimetype = mimeMap[ext] || 'application/octet-stream';
+
+    const msgPayload = {
+        document: docBuffer,
+        mimetype,
+        fileName: fileName || path.basename(filePath),
+    };
+    if (caption) {
+        msgPayload.caption = caption;
+    }
+
+    enqueue(sock, jid,
+        (s) => s.sendMessage(jid, msgPayload, { mediaUploadTimeoutMs: MEDIA_UPLOAD_TIMEOUT_MS }),
+        'document', 3, MEDIA_SEND_TIMEOUT_MS
+    );
+}
+
+export { sendText, sendAudio, sendButtons, sendDocument, setActiveSocket, withTimeout };
