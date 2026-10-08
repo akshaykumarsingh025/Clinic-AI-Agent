@@ -19,10 +19,10 @@ class Settings:
         self.CLINIC_TIMEZONE: str = os.getenv("CLINIC_TIMEZONE", "Asia/Kolkata")
 
         self.SLOT_DURATION_MINUTES: int = int(os.getenv("SLOT_DURATION_MINUTES", "20"))
-        self.MORNING_START: str = os.getenv("MORNING_START", "10:00")
+        self.MORNING_START: str = os.getenv("MORNING_START", "09:00")
         self.MORNING_END: str = os.getenv("MORNING_END", "13:00")
-        self.EVENING_START: str = os.getenv("EVENING_START", "17:00")
-        self.EVENING_END: str = os.getenv("EVENING_END", "20:00")
+        self.EVENING_START: str = os.getenv("EVENING_START", "13:00")
+        self.EVENING_END: str = os.getenv("EVENING_END", "18:00")
         self.WORKING_DAYS: list[str] = os.getenv("WORKING_DAYS", "Mon,Tue,Wed,Thu,Fri,Sat").split(",")
 
         self.OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "gemma4:e4b")

@@ -50,3 +50,22 @@ async def send_button_message(phone: str, text: str, buttons: list[str]):
     except Exception as e:
         logger.error(f"Failed to send button message to {phone}: {e}")
         raise
+
+
+async def send_document(phone: str, file_path: str, file_name: str = None, caption: str = None):
+    try:
+        async with httpx.AsyncClient(timeout=60.0) as client:
+            payload = {"phone": phone, "file_path": file_path}
+            if file_name:
+                payload["file_name"] = file_name
+            if caption:
+                payload["caption"] = caption
+            response = await client.post(
+                f"{BOT_URL}/send/document",
+                json=payload,
+            )
+            response.raise_for_status()
+            logger.info(f"Document sent to {phone}: {file_name or file_path}")
+    except Exception as e:
+        logger.error(f"Failed to send document to {phone}: {e}")
+        raise

@@ -398,7 +398,7 @@ def get_conversation_history(phone: str, limit: int = 10) -> list[dict]:
 def clear_old_conversations(phone: str):
     conn = get_db()
     conn.execute(
-        "DELETE FROM conversations WHERE phone = ? AND id NOT IN (SELECT id FROM conversations WHERE phone = ? ORDER BY id DESC LIMIT 2)",
+        "DELETE FROM conversations WHERE phone = ? AND id NOT IN (SELECT id FROM conversations WHERE phone = ? ORDER BY id DESC LIMIT 20)",
         (phone, phone),
     )
     conn.commit()

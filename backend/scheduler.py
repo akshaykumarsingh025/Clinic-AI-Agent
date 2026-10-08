@@ -2,6 +2,7 @@ import logging
 import os
 import glob
 import time
+import asyncio
 from datetime import datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -213,9 +214,11 @@ async def run_daily_reminder_scan():
 
 async def run_no_show_scan():
     unconfirmed = get_past_unconfirmed(minutes_ago=45)
-    for appt in unconfirmed:
+    for i, appt in enumerate(unconfirmed):
         try:
             await _send_no_show_followup(appt)
+            if i < len(unconfirmed) - 1:
+                await asyncio.sleep(3)
         except Exception as e:
             logger.error(f"Error in no-show scan for appointment {appt.get('id')}: {e}")
 

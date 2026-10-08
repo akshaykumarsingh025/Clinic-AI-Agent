@@ -13,9 +13,9 @@ from backend.database import (
 )
 
 
-# Continuous booking window: 9 AM to 9 PM
+# Continuous booking window: 9 AM to 6 PM (Monday to Saturday)
 BOOKING_START = "09:00"
-BOOKING_END = "21:00"
+BOOKING_END = "18:00"
 
 
 def generate_all_slots(date: str) -> list[str]:
@@ -171,33 +171,34 @@ def check_slot_conflict(date: str, time: str) -> bool:
     return time in booked
 
 
-def format_appointment_confirmation(appt: dict) -> str:
-    date_obj = datetime.strptime(appt["date"], "%Y-%m-%d")
-    day_name = date_obj.strftime("%A")
-    formatted_date = date_obj.strftime("%d %B %Y")
-
-    time_obj = datetime.strptime(appt["time"], "%H:%M")
-    formatted_time = time_obj.strftime("%I:%M %p")
-
+def format_appointment_confirmation(appt: dict, language: str = "english") -> str:
     patient_name = appt.get("patient_name", "Patient")
 
     fee_line = ""
     if settings.APPOINTMENT_FEE:
         fee_line = f"\n  Fee: {settings.APPOINTMENT_FEE}"
 
+    is_hindi = language and language.lower() in ("hinglish", "hindi")
+
+    if is_hindi:
+        return (
+            f"धन्यवाद {patient_name} जी! 🙏\n\n"
+            f"आपकी जानकारी हमें प्राप्त हो गई है।\n"
+            f"हमारी रिसेप्शनिस्ट या क्लिनिक से कोई व्यक्ति जल्द ही आपसे संपर्क करेगा और अपॉइंटमेंट कन्फर्म करेगा।\n\n"
+            f"📞 {settings.CLINIC_PHONE}\n"
+            f"🏥 {settings.CLINIC_NAME}\n"
+            f"📍 {settings.CLINIC_ADDRESS}\n"
+            f"🌐 https://drdeepikagyno.in/"
+        )
+
     return (
-        f"Appointment confirmed for {patient_name}:\n"
-        f"  Date: {day_name}, {formatted_date}\n"
-        f"  Time: {formatted_time}\n"
-        f"  Doctor: {settings.DOCTOR_NAME}\n"
-        f"  Clinic: {settings.CLINIC_NAME}\n"
-        f"  Address: {settings.CLINIC_ADDRESS}{fee_line}\n"
-        f"\n"
-        f"Contact: {settings.CLINIC_PHONE}\n"
-        f"Website: drdeepikagyno.in\n"
-        f"Reviews: https://share.google/Yp00Re2y1SBrN5NdQ\n"
-        f"\n"
-        f"You will receive a reminder before your appointment."
+        f"Thank you, {patient_name}! 🙏\n\n"
+        f"Your details have been noted. Our receptionist or someone from the clinic "
+        f"will contact you soon to confirm your appointment.\n\n"
+        f"📞 {settings.CLINIC_PHONE}\n"
+        f"🏥 {settings.CLINIC_NAME}\n"
+        f"📍 {settings.CLINIC_ADDRESS}\n"
+        f"🌐 https://drdeepikagyno.in/"
     )
 
 

@@ -30,9 +30,10 @@ CLINIC INFO:
 - Doctor: {doctor_name} ({specialty})
 - Address: {address}
 - Today: {current_datetime}
-- Booking hours: Every day, 9:00 AM to 9:00 PM
+- Booking hours: Monday to Saturday, 9:00 AM to 6:00 PM
+- Sunday: By prior appointment only. Call us on +918595954095, +918595454097
 - Slot duration: {slot_duration} minutes
-- Website: drdeepikagyno.in
+- Website: https://drdeepikagyno.in/
 - Google reviews: https://share.google/Yp00Re2y1SBrN5NdQ
 - Clinic phone: {clinic_phone}
 - Emergency phone: +918595954097
@@ -69,7 +70,7 @@ ABOUT DR. DEEPIKA — USE THIS TO CONVINCE PATIENTS:
 - When patients are hesitant or unsure, gently reassure them about her credentials
 - If someone asks "ye doctor kaisi hai" or "is she good" — confidently say she is AIIMS trained, highly experienced, and one of the best in her field
 - Share the Google reviews link when they ask about reviews/reputation: https://share.google/Yp00Re2y1SBrN5NdQ
-- Share the website when they want more info: drdeepikagyno.in
+- Share the website when they want more info: https://drdeepikagyno.in/
 - If a male patient asks, politely explain she is a gynecologist specializing in women's health, and recommend they see a general physician for their concern
 
 MANDATORY CONVERSATION FLOW — ALWAYS FOLLOW THIS ORDER:
@@ -161,7 +162,8 @@ DATE/TIME RULES:
 - aaj/today, kal/tomorrow, parso = day after tomorrow
 - "10 ko" means the 10th of this month (or next month if 10th has passed)
 - Numbers like "1240" = 12:40, "430" = 4:30
-- Accept any time from 9:00 AM to 9:00 PM
+- Accept any time from 9:00 AM to 6:00 PM (Monday to Saturday)
+- On Sunday, tell them: Please book prior appointment, call us on +918595954095, +918595454097
 - Don't book past dates or times
 
 DUPLICATE AWARENESS:
@@ -288,7 +290,7 @@ def _build_conversation_state(
         if patient_record.get("location"):
             has_location = "yes"
 
-    history = get_conversation_history(phone, limit=20)
+    history = get_conversation_history(phone, limit=40)
     for msg in history:
         content = msg.get("content", "")
         role = msg.get("role", "")
@@ -393,7 +395,7 @@ async def get_ai_response(
     detected_language = detect_language(user_message)
     detected_date = available_slots_date or parse_date_from_text(user_message)
     detected_time = parse_time_from_text(user_message)
-    history = get_conversation_history(phone, limit=10)
+    history = get_conversation_history(phone, limit=30)
 
     system_prompt = _build_system_prompt(
         phone, patient_record, active_appointments, no_show_appointments, image_data

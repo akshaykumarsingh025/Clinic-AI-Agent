@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from datetime import datetime
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -88,20 +89,13 @@ async def lifespan(app: FastAPI):
     init_scheduler()
     logger.info("Scheduler started")
 
-    if settings.TTS_PROVIDER.lower() in ("auto", "chatterbox", "qwen3"):
-        import asyncio
-
+    if settings.TTS_PROVIDER.lower() in ("auto", "chatterbox"):
         async def _warmup_tts():
             try:
-                from backend.tts import _warmup_chatterbox, _warmup_qwen3
-                provider = settings.TTS_PROVIDER.lower()
-                if provider in ("auto", "chatterbox"):
-                    await asyncio.to_thread(_warmup_chatterbox)
-                elif provider == "qwen3":
-                    await asyncio.to_thread(_warmup_qwen3)
+                from backend.tts import _warmup_chatterbox
+                await asyncio.to_thread(_warmup_chatterbox)
             except Exception as e:
                 logger.warning(f"TTS warmup failed (non-fatal): {e}")
-
         asyncio.create_task(_warmup_tts())
 
     yield
@@ -165,28 +159,133 @@ async def handle_message(payload: WebhookMessage):
 
         patient_record = get_patient(phone)
 
-        # Proactive greeting for brand new contacts with quick buttons
-        is_new_patient = patient_record is None and not incoming_audio and not incoming_file
-        greeting_sent = False
-        if is_new_patient and user_message.strip():
-            greeting = f"Namaste! Welcome to {settings.CLINIC_NAME}. I'm Priya, your appointment assistant. How can I help you today?"
-            try:
-                from backend.whatsapp_sender import send_button_message as whatsapp_send_buttons
-                await whatsapp_send_buttons(phone, greeting, [
-                    "Book Appointment",
-                    "Check Status",
-                    "Cancel Appointment",
-                    "Talk to Doctor",
-                ])
-                greeting_sent = True
-            except Exception as greet_err:
-                logger.warning(f"Failed to send greeting to {phone}: {greet_err}")
+        # ── Diet Plan Request Detection (MUST be first — before greeting or AI) ──
+        # Detect: "I would like to receive the {Category} Diet Plan" anywhere in message
+        diet_header_match = re.search(
+            r"I would like to receive the (.+?) Diet Plan",
+            user_message,
+            re.IGNORECASE,
+        )
+        if diet_header_match:
+            diet_category_raw = diet_header_match.group(1).strip()
+            diet_category_file = diet_category_raw.replace(" ", "-")
+
+            diet_plans_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "diet-plans")
+
+            # Extract patient name
+            name_match = re.search(r"My name is (.+?)\.?\s*$", user_message, re.IGNORECASE | re.MULTILINE)
+            diet_patient_name = name_match.group(1).strip() if name_match else "there"
+
+            # Check if detailed request (has BMI/Diet/Status lines)
+            bmi_match = re.search(r"BMI:\s*[\d.]+\s*\((\w+)\)", user_message, re.IGNORECASE)
+            diet_type_match = re.search(r"Diet:\s*(Vegetarian|Non-Vegetarian)", user_message, re.IGNORECASE)
+            status_match = re.search(r"Status:\s*(Diabetic|Non-Diabetic)", user_message, re.IGNORECASE)
+
+            is_detailed = bmi_match and diet_type_match and status_match
+
+            logger.info(f"Diet plan request from {phone}: category='{diet_category_raw}', name='{diet_patient_name}', detailed={is_detailed}")
+
+            files_to_send = []  # list of (path, display_name)
+
+            if is_detailed:
+                # Detailed: send ONE specific PDF based on BMI + Diet + Status
+                bmi_category = bmi_match.group(1)  # Underweight / Normal / Overweight
+                diet_pref = "Veg" if diet_type_match.group(1) == "Vegetarian" else "NonVeg"
+                is_diabetic = status_match.group(1) == "Diabetic"
+
+                file_prefix = diet_category_file
+                if file_prefix.lower() == "fertility-boost" and not os.path.exists(
+                    os.path.join(diet_plans_dir, f"Fertility-Boost-{diet_pref}-{bmi_category}.pdf")
+                ):
+                    file_prefix = "Postnatal"
+
+                diabetic_suffix = "-Diabetic" if is_diabetic else ""
+                pdf_name = f"{file_prefix}-{diet_pref}-{bmi_category}{diabetic_suffix}.pdf"
+                pdf_path = os.path.join(diet_plans_dir, pdf_name)
+
+                if os.path.exists(pdf_path):
+                    display = f"{diet_category_raw} Diet Plan - {diet_type_match.group(1)} - {bmi_category}{' (Diabetic)' if is_diabetic else ''}.pdf"
+                    files_to_send.append((pdf_path, display))
+                else:
+                    logger.warning(f"Specific diet PDF not found: {pdf_name}")
+            else:
+                # Simple: send BOTH Veg and Non-Veg generic PDFs
+                file_prefix = diet_category_file
+                if file_prefix.lower() == "fertility-boost":
+                    fb_veg = os.path.join(diet_plans_dir, "Fertility-Boost-Diet-Plan-Vegetarian.pdf")
+                    if not os.path.exists(fb_veg):
+                        file_prefix = "Postnatal"
+
+                veg_pdf = os.path.join(diet_plans_dir, f"{file_prefix}-Diet-Plan-Vegetarian.pdf")
+                non_veg_pdf = os.path.join(diet_plans_dir, f"{file_prefix}-Diet-Plan-Non-Vegetarian.pdf")
+
+                if os.path.exists(veg_pdf):
+                    files_to_send.append((veg_pdf, f"{diet_category_raw} Diet Plan - Vegetarian.pdf"))
+                if os.path.exists(non_veg_pdf):
+                    files_to_send.append((non_veg_pdf, f"{diet_category_raw} Diet Plan - Non-Vegetarian.pdf"))
+
+            if files_to_send:
+                from backend.whatsapp_sender import send_text as whatsapp_send_text
+                from backend.whatsapp_sender import send_document as whatsapp_send_document
+
+                plan_desc = (
+                    f"your personalized {diet_category_raw} Diet Plan"
+                    if len(files_to_send) == 1
+                    else f"your {diet_category_raw} Diet Plans (Vegetarian & Non-Vegetarian)"
+                )
+                diet_reply = (
+                    f"Hi {diet_patient_name}! Here is {plan_desc}.\n\n"
+                    f"Dr. Deepika Singh - Senior Gynecologist (AIIMS)\n"
+                    f"Phone: {settings.CLINIC_PHONE}\n"
+                    f"Website: https://drdeepikagyno.in/\n"
+                    f"Google Reviews: https://share.google/Yp00Re2y1SBrN5NdQ\n\n"
+                    f"Would you like to book a consultation with Dr. Deepika? "
+                    f"I can help you with the appointment!"
+                )
                 try:
-                    from backend.whatsapp_sender import send_text as whatsapp_send_text
-                    await whatsapp_send_text(phone, greeting)
-                    greeting_sent = True
-                except Exception:
-                    pass
+                    await whatsapp_send_text(phone, diet_reply)
+                except Exception as e:
+                    logger.error(f"Failed to send diet plan text to {phone}: {e}")
+
+                for pdf_path, display_name in files_to_send:
+                    try:
+                        await whatsapp_send_document(phone, pdf_path, display_name)
+                    except Exception as e:
+                        logger.error(f"Failed to send diet plan PDF to {phone}: {e}")
+
+                save_conversation(phone, "user", user_message)
+                save_conversation(phone, "assistant", diet_reply)
+                logger.info(f"Diet plans sent to {phone}: {[d for _, d in files_to_send]}")
+                return {"text_reply": None, "audio_path": None}
+            else:
+                logger.warning(f"No diet plan PDFs found for category '{diet_category_raw}' at {diet_plans_dir}")
+
+        # Proactive greeting for brand new contacts — then stop, let them reply
+        is_new_patient = patient_record is None and not incoming_audio and not incoming_file
+        if is_new_patient and user_message.strip():
+            # Check conversation history — only greet if truly first interaction
+            from backend.database import get_conversation_history
+            history = get_conversation_history(phone, limit=1)
+            if not history:
+                greeting = f"Namaste! Welcome to {settings.CLINIC_NAME}. I'm Priya, your appointment assistant. How can I help you today?"
+                try:
+                    from backend.whatsapp_sender import send_button_message as whatsapp_send_buttons
+                    await whatsapp_send_buttons(phone, greeting, [
+                        "Book Appointment",
+                        "Check Status",
+                        "Cancel Appointment",
+                        "Talk to Doctor",
+                    ])
+                except Exception as greet_err:
+                    logger.warning(f"Failed to send greeting to {phone}: {greet_err}")
+                    try:
+                        from backend.whatsapp_sender import send_text as whatsapp_send_text
+                        await whatsapp_send_text(phone, greeting)
+                    except Exception:
+                        pass
+                save_conversation(phone, "assistant", greeting)
+                # Return None for text_reply — greeting already sent directly above
+                return {"text_reply": None, "audio_path": None}
 
         if incoming_file and image_path and os.path.exists(image_path):
             file_ext = os.path.splitext(image_path)[1].lower()
@@ -378,7 +477,7 @@ async def handle_message(payload: WebhookMessage):
                             details=patient_details,
                             id_card_image_path=id_card_image_path,
                         )
-                        reply_text = format_appointment_confirmation(appointment)
+                        reply_text = format_appointment_confirmation(appointment, language)
                         schedule_appointment_reminders(appointment)
                         schedule_no_show_check(appointment)
                         clear_old_conversations(phone)
@@ -429,7 +528,7 @@ async def handle_message(payload: WebhookMessage):
                     if success:
                         new_appts = get_patient_appointments(phone)
                         new_appt = new_appts[-1]
-                        reply_text = f"Done! Rescheduled to {date_str} at {time_str}.\n{format_appointment_confirmation(new_appt)}"
+                        reply_text = f"Done! Rescheduled to {date_str} at {time_str}.\n{format_appointment_confirmation(new_appt, language)}"
                         cancel_scheduled_jobs(appt["id"])
                         schedule_appointment_reminders(new_appt)
                         schedule_no_show_check(new_appt)
@@ -485,7 +584,9 @@ async def handle_message(payload: WebhookMessage):
             tts_text = audio_script if audio_script and language == "hinglish" else reply_text
             logger.info(f"Patient sent audio, generating voice reply for {phone} (provider={settings.TTS_PROVIDER})")
             try:
-                audio_reply_path = await generate_voice_reply(tts_text, language=language)
+                audio_reply_path = await asyncio.wait_for(
+                    generate_voice_reply(tts_text, language=language), timeout=300
+                )
                 if audio_reply_path:
                     audio_reply_path = os.path.abspath(audio_reply_path)
                     logger.info(f"Voice reply generated: {audio_reply_path}")

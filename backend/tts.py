@@ -368,6 +368,161 @@ def _generate_with_qwen3(text: str, output_path: str, language: Optional[str]) -
     return None
 
 
+def _number_to_hindi_words(num_str: str) -> str:
+    """Convert a number string to Hindi words (romanized). E.g., '250' → 'doso pachas'"""
+    try:
+        num = int(num_str)
+    except ValueError:
+        return num_str
+
+    if num == 0:
+        return "shunya"
+
+    _ones = ["", "ek", "do", "teen", "chaar", "paanch", "chhe", "saat", "aath", "nau"]
+    _teens = ["das", "gyarah", "baarah", "terah", "chaudah", "pandrah", "solah", "satrah", "athaah", "unees"]
+    _tens = ["", "", "bees", "tees", "chaalis", "pachas", "saath", "sattar", "assi", "nabbe"]
+    # Contracted forms: do sau→doso, teen sau→teeso, saat sau→saatso, etc.
+    _hundreds_contracted = ["", "sau", "doso", "teeso", "chaaro", "paanchso", "chhesso", "saatso", "aathso", "nauso"]
+
+    parts = []
+
+    if num >= 1000:
+        th = num // 1000
+        if th == 1:
+            parts.append("hazaar")
+        else:
+            parts.append(_number_to_hindi_words(str(th)))
+            parts.append("hazaar")
+        num %= 1000
+
+    if num >= 100:
+        h = num // 100
+        parts.append(_hundreds_contracted[h])
+        num %= 100
+
+    if num >= 20:
+        t = num // 10
+        parts.append(_tens[t])
+        o = num % 10
+        if o > 0:
+            parts.append(_ones[o])
+    elif num >= 10:
+        parts.append(_teens[num - 10])
+    elif num > 0:
+        parts.append(_ones[num])
+
+    return " ".join(parts)
+
+
+def _preprocess_text_for_tts(text: str, language: str = "English") -> str:
+    """Clean up text so Chatterbox reads it naturally instead of mangling abbreviations, currency, URLs etc."""
+    import re
+
+    original = text
+
+    # ── URLs ──────────────────────────────────────────────
+    # drdeepikagyno.in → Doctor Deepika Gyno dot in
+    # Match domain-like patterns (word.tld)
+    _url_expansions = {
+        "drdeepikagyno.in": "Doctor Deepika Gyno dot in",
+        "drdeepikagyno.com": "Doctor Deepika Gyno dot com",
+    }
+    for url, spoken in _url_expansions.items():
+        text = text.replace(url, spoken)
+
+    # Generic URL pattern: word.tld → spell it out with "dot"
+    def _expand_url(m):
+        domain = m.group(0)
+        # Split on last dot for TLD
+        parts = domain.rsplit(".", 1)
+        if len(parts) == 2:
+            name, tld = parts
+            # Add spaces between camelCase or run-together words
+            spaced = re.sub(r"([a-z])([A-Z])", r"\1 \2", name)
+            # Add space between letters and digits
+            spaced = re.sub(r"([a-zA-Z])(\d)", r"\1 \2", spaced)
+            spaced = re.sub(r"(\d)([a-zA-Z])", r"\1 \2", spaced)
+            return f"{spaced} dot {tld}"
+        return domain
+
+    text = re.sub(r"\b[a-zA-Z][a-zA-Z0-9]{2,}\.(in|com|org|net|co)\b", _expand_url, text)
+
+    # ── Currency ──────────────────────────────────────────
+    # Rs 250 / Rs.250 / ₹250 → Rupees 250
+    text = re.sub(r"\bRs\.?\s*(\d+)", r"Rupees \1", text, flags=re.IGNORECASE)
+    text = re.sub(r"₹\s*(\d+)", r"Rupees \1", text)
+
+    # ── All-caps abbreviations with digits ────────────────
+    # AKS250 → A K S 250, ABC123 → A B C 123
+    def _spell_caps_with_digits(m):
+        word = m.group(0)
+        result = []
+        for ch in word:
+            if ch.isalpha():
+                result.append(ch)
+            elif ch.isdigit():
+                result.append(ch)
+        # Join letters with spaces, keep digit groups together
+        spelled = []
+        buf = ""
+        for ch in result:
+            if ch.isalpha():
+                if buf:
+                    spelled.append(buf)
+                    buf = ""
+                spelled.append(ch)
+            else:
+                buf += ch
+        if buf:
+            spelled.append(buf)
+        return " ".join(spelled)
+
+    # Match: 2+ uppercase letters followed by digits (e.g. AKS250, ABC123)
+    text = re.sub(r"\b[A-Z]{2,}\d+\b", _spell_caps_with_digits, text)
+
+    # ── All-caps standalone words (3+ letters) ────────────
+    # OK → O K, VIP → V I P (but skip common short words like "I", "A")
+    _caps_exceptions = {"I", "A", "OK", "AM", "PM", "IS", "IT", "IN", "ON", "UP", "DO", "NO"}
+    def _spell_caps(m):
+        word = m.group(0)
+        if word in _caps_exceptions:
+            return word
+        if len(word) >= 3:
+            return " ".join(word)
+        return word
+
+    # Match standalone all-caps words (not followed by lowercase)
+    text = re.sub(r"\b[A-Z]{3,}\b", _spell_caps, text)
+
+    # ── Mixed alphanumeric codes ──────────────────────────
+    # A1B2C3 → A 1 B 2 C 3
+    def _spell_mixed(m):
+        word = m.group(0)
+        parts = []
+        for ch in word:
+            parts.append(ch)
+        return " ".join(parts)
+
+    # Match: alternating letter-digit patterns (at least 4 chars, mixed)
+    text = re.sub(r"\b(?=\w*[a-zA-Z])(?=\w*\d)[a-zA-Z\d]{4,}\b",
+                  lambda m: _spell_mixed(m) if re.match(r"(?:[a-zA-Z]\d|\d[a-zA-Z])", m.group(0)) else m.group(0),
+                  text)
+
+    # ── Phone numbers ─────────────────────────────────────
+    # +918595954097 → plus 91 8595954097
+    text = re.sub(r"\+(\d{2})(\d+)", lambda m: f"plus {m.group(1)} {m.group(2)}", text)
+
+    # ── Numbers to Hindi words (only for Hindi/Hinglish) ──
+    # 250 → doso pachas, 750 → saatso pachas
+    if language and language.lower() in ("hindi", "hinglish"):
+        text = re.sub(r'\b\d+\b', lambda m: _number_to_hindi_words(m.group(0)), text)
+
+    if text != original:
+        logger.debug(f"TTS preprocess: '{original[:80]}' → '{text[:80]}'")
+
+    return text
+
+
 def _generate_with_chatterbox(text: str, output_path: str, language: Optional[str]) -> Optional[str]:
     global _chatterbox_busy
     _chatterbox_busy = True
@@ -376,13 +531,19 @@ def _generate_with_chatterbox(text: str, output_path: str, language: Optional[st
         model = _get_chatterbox_model()
         tts_lang = _detect_tts_language(text, language)
 
-        ref_audio = _find_voice_sample("hindi")
+        # Pick voice sample matching detected language, fallback to hindi
+        ref_audio = _find_voice_sample(tts_lang.lower())
         if not ref_audio or not os.path.exists(ref_audio):
-            logger.warning("No reference audio for Chatterbox. Put a .wav file in voices/hindi/")
+            ref_audio = _find_voice_sample("hindi")
+        if not ref_audio or not os.path.exists(ref_audio):
+            logger.warning("No reference audio for Chatterbox. Put a .wav file in voices/hindi/ or voices/english/")
             return None
 
         language_code_map = {"Hindi": "hi", "English": "en"}
         lang_code = language_code_map.get(tts_lang, "hi")
+
+        # Preprocess text so Chatterbox reads abbreviations, currency, URLs naturally
+        text = _preprocess_text_for_tts(text, language=tts_lang)
 
         logger.info(f"Chatterbox generating: lang={tts_lang}, text={text[:60]}...")
 
@@ -486,24 +647,26 @@ async def generate_voice_reply(text: str, language: Optional[str] = None) -> Opt
 
     import asyncio
 
-    if provider == "auto":
-        tts_lang = _detect_tts_language(text, language)
-        if tts_lang == "Hindi":
-            provider = "chatterbox"
-        else:
-            provider = "qwen3"
+    # Qwen3 TTS disabled — Chatterbox handles both Hindi and English
+    # if provider == "auto":
+    #     tts_lang = _detect_tts_language(text, language)
+    #     if tts_lang == "Hindi":
+    #         provider = "chatterbox"
+    #     else:
+    #         provider = "qwen3"
 
+    # Always use Chatterbox for all languages (Hindi + English)
     result = None
-    if provider == "chatterbox":
+    if provider in ("chatterbox", "auto"):
         result = await asyncio.to_thread(_generate_with_chatterbox, text, output_path, language)
-        if result is None:
-            logger.warning("Chatterbox failed, falling back to Qwen3...")
-            result = await asyncio.to_thread(_generate_with_qwen3, text, output_path, language)
-    elif provider == "qwen3":
-        result = await asyncio.to_thread(_generate_with_qwen3, text, output_path, language)
-        if result is None:
-            logger.warning("Qwen3 failed, falling back to Chatterbox...")
-            result = await asyncio.to_thread(_generate_with_chatterbox, text, output_path, language)
+        # if result is None:
+        #     logger.warning("Chatterbox failed, falling back to Qwen3...")
+        #     result = await asyncio.to_thread(_generate_with_qwen3, text, output_path, language)
+    # elif provider == "qwen3":
+    #     result = await asyncio.to_thread(_generate_with_qwen3, text, output_path, language)
+    #     if result is None:
+    #         logger.warning("Qwen3 failed, falling back to Chatterbox...")
+    #         result = await asyncio.to_thread(_generate_with_chatterbox, text, output_path, language)
     elif provider == "piper":
         result = await asyncio.to_thread(_generate_with_piper, text, output_path)
 
