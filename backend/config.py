@@ -51,6 +51,21 @@ class Settings:
         self.GOOGLE_CALENDAR_ID: str = os.getenv("GOOGLE_CALENDAR_ID", "primary")
         self.GOOGLE_DRIVE_FOLDER_ID: str = os.getenv("GOOGLE_DRIVE_FOLDER_ID", "")
 
+        # Nirog Naari app broadcast (backend/promo.py). Paced slowly so WhatsApp
+        # does not flag the number: a few people per tick, a daily cap that ramps up.
+        self.PROMO_ENABLED: bool = os.getenv("PROMO_ENABLED", "true").lower() in ("1", "true", "yes", "on")
+        self.PROMO_APP_LINK: str = os.getenv("PROMO_APP_LINK", "https://play.google.com/store/apps/details?id=com.nirognaari.app")
+        self.PROMO_VIDEO_PATH: str = os.getenv("PROMO_VIDEO_PATH", "./promo/app_video.mp4")
+        self.PROMO_ADMIN_PHONES: list[str] = [p.strip() for p in os.getenv("PROMO_ADMIN_PHONES", "919871208803").split(",") if p.strip()]
+        self.PROMO_START_PER_DAY: int = int(os.getenv("PROMO_START_PER_DAY", "20"))
+        self.PROMO_RAMP_PER_DAY: int = int(os.getenv("PROMO_RAMP_PER_DAY", "5"))
+        self.PROMO_MAX_PER_DAY: int = int(os.getenv("PROMO_MAX_PER_DAY", "50"))
+        self.PROMO_MIN_GAP_MINUTES: int = int(os.getenv("PROMO_MIN_GAP_MINUTES", "6"))
+        self.PROMO_MAX_GAP_MINUTES: int = int(os.getenv("PROMO_MAX_GAP_MINUTES", "14"))
+        self.PROMO_WINDOW_START: str = os.getenv("PROMO_WINDOW_START", "10:30")
+        self.PROMO_WINDOW_END: str = os.getenv("PROMO_WINDOW_END", "19:30")
+        self.PROMO_QUIET_MINUTES: int = int(os.getenv("PROMO_QUIET_MINUTES", "30"))
+
     @property
     def WORKING_DAY_INDICES(self) -> set[int]:
         day_map = {"Mon": 0, "Tue": 1, "Wed": 2, "Thu": 3, "Fri": 4, "Sat": 5, "Sun": 6}
@@ -62,7 +77,7 @@ class Settings:
                 setattr(self, key, value.split(","))
             elif key in ("SLOT_DURATION_MINUTES", "FASTAPI_PORT"):
                 setattr(self, key, int(value))
-            elif key == "SEND_AUDIO_REPLIES_FOR_TEXT":
+            elif key in ("SEND_AUDIO_REPLIES_FOR_TEXT", "PROMO_ENABLED"):
                 setattr(self, key, value.lower() in ("1", "true", "yes", "on"))
             else:
                 setattr(self, key, value)

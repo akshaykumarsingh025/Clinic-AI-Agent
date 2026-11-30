@@ -69,3 +69,22 @@ async def send_document(phone: str, file_path: str, file_name: str = None, capti
     except Exception as e:
         logger.error(f"Failed to send document to {phone}: {e}")
         raise
+
+
+async def send_text_confirmed(phone: str, text: str) -> bool:
+    """Send text and wait until WhatsApp actually accepted it. Returns delivered."""
+    async with httpx.AsyncClient(timeout=180.0) as client:
+        response = await client.post(f"{BOT_URL}/send/text-confirmed", json={"phone": phone, "text": text})
+        response.raise_for_status()
+        return bool(response.json().get("delivered"))
+
+
+async def send_video_confirmed(phone: str, file_path: str, caption: str = None) -> bool:
+    """Send a video and wait until WhatsApp actually accepted it. Returns delivered."""
+    payload = {"phone": phone, "file_path": file_path}
+    if caption:
+        payload["caption"] = caption
+    async with httpx.AsyncClient(timeout=420.0) as client:
+        response = await client.post(f"{BOT_URL}/send/video", json=payload)
+        response.raise_for_status()
+        return bool(response.json().get("delivered"))

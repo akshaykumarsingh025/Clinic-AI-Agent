@@ -128,6 +128,25 @@ def init_db():
     _ensure_column(conn, "appointments", "reports_data_json", "TEXT")
     _ensure_column(conn, "conversations", "sender_type", "TEXT DEFAULT 'patient'")
 
+    # One row per number the Nirog Naari app message went to (or failed for).
+    # Times are clinic-local ISO strings, written by backend/promo.py.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS app_promo (
+            phone TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            is_new_patient INTEGER NOT NULL DEFAULT 0,
+            sent_at TEXT,
+            last_error TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    """)
+
     conn.commit()
     conn.close()
 

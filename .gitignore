@@ -36,3 +36,6 @@ Thumbs.db
 # Voice models (large binaries)
 voices/*.onnx
 voices/*.onnx.json
+
+# App promo video (saved by the bot from the owner's WhatsApp)
+promo/

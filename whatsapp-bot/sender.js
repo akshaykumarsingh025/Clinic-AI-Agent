@@ -45,16 +45,37 @@ function toJid(phone) {
     return `${phone}@s.whatsapp.net`;
 }
 
+// Message ids sent by the bot itself. index.js checks this set so the bot's own
+// replies are not tracked as "staff messages" (that echo poisons the AI history).
+const botSentMsgIds = new Set();
+const MAX_BOT_SENT_IDS = 2000;
+
+function trackBotSentId(id) {
+    if (!id) return;
+    botSentMsgIds.add(id);
+    if (botSentMsgIds.size > MAX_BOT_SENT_IDS) {
+        const toDelete = [...botSentMsgIds].slice(0, MAX_BOT_SENT_IDS / 2);
+        toDelete.forEach(id => botSentMsgIds.delete(id));
+    }
+}
+
+function isBotSentId(id) {
+    return botSentMsgIds.has(id);
+}
+
 async function processQueue() {
     if (queueProcessing) return;
     queueProcessing = true;
     while (MSG_QUEUE.length > 0) {
         const entry = MSG_QUEUE.shift();
-        const { sock, jid, sendFn, label, retries, timeoutMs } = entry;
+        const { sock, jid, sendFn, label, retries, timeoutMs, onDone } = entry;
+        let delivered = false;
         for (let attempt = 1; attempt <= retries; attempt++) {
             try {
                 const liveSock = await waitForSocket(sock);
-                await withTimeout(sendFn(liveSock), timeoutMs, `${label} to ${jid}`);
+                const sent = await withTimeout(sendFn(liveSock), timeoutMs, `${label} to ${jid}`);
+                if (sent?.key?.id) trackBotSentId(sent.key.id);
+                delivered = true;
                 break;
             } catch (err) {
                 const isRateLimit = err.message && (err.message.includes('rate') || err.message.includes('429') || err.message.includes('too fast'));
@@ -67,22 +88,46 @@ async function processQueue() {
                 }
             }
         }
+        onDone(delivered);
         await new Promise(r => setTimeout(r, SEND_INTERVAL_MS));
     }
     queueProcessing = false;
 }
 
+// Returns a promise that resolves true once the message is actually sent, or
+// false if every retry failed. It never rejects, so callers may ignore it.
 function enqueue(sock, jid, sendFn, label, retries = MAX_RETRIES, timeoutMs = SEND_TIMEOUT_MS) {
-    MSG_QUEUE.push({ sock, jid, sendFn, label, retries, timeoutMs });
+    let onDone;
+    const done = new Promise(resolve => { onDone = resolve; });
+    MSG_QUEUE.push({ sock, jid, sendFn, label, retries, timeoutMs, onDone });
     processQueue().catch(err => {
         console.error('[queue] Queue processor crashed:', err.message);
         queueProcessing = false;
     });
+    return done;
 }
 
-async function sendText(sock, phone, text) {
+// `wait: true` resolves only after the message is really sent (true) or has
+// failed for good (false) — used by the app broadcast to track delivery.
+async function sendText(sock, phone, text, { wait = false } = {}) {
     const jid = toJid(phone);
-    enqueue(sock, jid, (s) => s.sendMessage(jid, { text }), 'text', 2);
+    const done = enqueue(sock, jid, (s) => s.sendMessage(jid, { text }), 'text', 2);
+    if (wait) return done;
+}
+
+async function sendVideo(sock, phone, filePath, caption, { wait = false } = {}) {
+    if (!fs.existsSync(filePath)) {
+        throw new Error(`Video file not found: ${filePath}`);
+    }
+    const jid = toJid(phone);
+    const videoBuffer = fs.readFileSync(filePath);
+    const msgPayload = { video: videoBuffer, mimetype: 'video/mp4' };
+    if (caption) msgPayload.caption = caption;
+    const done = enqueue(sock, jid,
+        (s) => s.sendMessage(jid, msgPayload, { mediaUploadTimeoutMs: MEDIA_UPLOAD_TIMEOUT_MS }),
+        'video', 2, MEDIA_SEND_TIMEOUT_MS
+    );
+    if (wait) return done;
 }
 
 async function convertToOggOpus(inputPath) {
@@ -210,4 +255,4 @@ async function sendDocument(sock, phone, filePath, fileName, caption) {
     );
 }
 
-export { sendText, sendAudio, sendButtons, sendDocument, setActiveSocket, withTimeout };
+export { sendText, sendAudio, sendVideo, sendButtons, sendDocument, setActiveSocket, withTimeout, isBotSentId };

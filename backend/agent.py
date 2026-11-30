@@ -23,6 +23,13 @@ from backend.nlu import (
 
 logger = logging.getLogger(__name__)
 
+# Canned fallback replies saved when the model call/parse fails. These must never
+# re-enter the AI prompt history, or the model starts parroting them verbatim.
+CANNED_FALLBACK_REPLIES = (
+    "I'm sorry, could you please repeat that?",
+    "I'm sorry, I'm having trouble right now. Please try again in a moment.",
+)
+
 SYSTEM_PROMPT = """You are Priya, a warm and friendly appointment booking assistant at {clinic_name}.
 You speak like a real person on WhatsApp — short messages, natural tone, no robotic lists.
 
@@ -136,6 +143,13 @@ WHAT YOU DO:
 - For any medical questions → gently redirect them to consult the doctor in person
 - Never diagnose, prescribe, or give medical advice
 - If someone is here for business → be professional, address their query, don't push medical booking
+
+NIROG NAARI APP:
+- The clinic has a free Android app for women and girls: "Nirog Naari" by Dr. Deepika Singh
+- Link: {app_link}
+- In the app: book clinic visit or online video consult (Rs 199), ask Dr. Deepika a written question for Rs 9 (reply in 24 hours or money back), period and pregnancy tracker, PCOS/BMI tools, lab report explained in simple words, medicine reminders, diet plans, Dr. Deepika's health videos. Hindi and English.
+- If the patient replies to the app message (thanks, ok, liked it) → thank them warmly in one short line, don't push a booking
+- If they ask about the app → answer briefly and share the link. Never pressure anyone to install it
 
 STAFF MESSAGES:
 - Messages marked [Staff message] were sent by clinic staff directly from the WhatsApp number
@@ -356,6 +370,7 @@ def _build_system_prompt(
         patient_context=patient_ctx,
         whatsapp_id=phone,
         clinic_phone=settings.CLINIC_PHONE,
+        app_link=settings.PROMO_APP_LINK,
         **conv_state,
     )
 
@@ -415,8 +430,21 @@ async def get_ai_response(
 
     for msg in history:
         content = msg["content"]
+        # Skip rows that just echo a canned fallback (assistant fallback JSON or a
+        # staff-tracked echo of it) — showing them teaches the model to parrot the fallbback.
+        stripped = content.replace('[Staff message - sent by clinic staff directly]:', '').strip().strip('"')
+        if stripped in CANNED_FALLBACK_REPLIES:
+            continue
         if msg.get("sender_type") == "staff":
             content = f"[Staff message - sent by clinic staff directly]: {content}"
+        elif msg["role"] == "assistant":
+            # History stores full JSON blobs; send only the reply text to keep the
+            # prompt small (full JSONs overflow the model context and blank replies)
+            try:
+                data = json.loads(content)
+                content = data.get("reply") or content
+            except (json.JSONDecodeError, TypeError):
+                pass
         messages.append({"role": msg["role"], "content": content})
 
     messages.append({"role": "user", "content": user_message})
@@ -429,11 +457,23 @@ async def get_ai_response(
             return client.chat(
                 model=settings.OLLAMA_MODEL,
                 messages=msgs,
-                options={"temperature": 0.3, "num_predict": 512},
+                options={
+                    "temperature": 0.3,
+                    "num_predict": 1024,
+                    "num_ctx": 8192,  # prompt with history + big system prompt needs this
+                },
             )
 
         response = await asyncio.to_thread(_ollama_chat, messages)
         raw = response["message"]["content"].strip()
+        if not raw:
+            # Some models (thinking models) put the answer in `thinking`, content is empty
+            thinking = (response["message"].get("thinking") or "").strip()
+            if thinking:
+                logger.warning(f"{settings.OLLAMA_MODEL} returned empty content for {phone}, using thinking text")
+                raw = thinking
+        if not raw:
+            logger.error(f"Empty model response for {phone}: {response['message']}")
     except Exception as e:
         logger.error(f"Ollama call failed for {phone}: {e}")
         fallback = {
@@ -533,6 +573,39 @@ def _parse_ai_response(raw: str) -> dict:
         except json.JSONDecodeError:
             pass
 
+    # Salvage the reply from a truncated/invalid JSON blob instead of a generic fallback
+    reply_match = re.search(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)"?', raw)
+    if reply_match and reply_match.group(1).strip():
+        salvaged = reply_match.group(1).strip()
+        try:
+            salvaged = json.loads(f'"{salvaged}"')  # unescape \n, \" etc
+        except json.JSONDecodeError:
+            pass
+        logger.warning(f"Recovered reply from unparsable AI JSON (len={len(raw)}): {salvaged[:120]}")
+        return {
+            "intent": "UNKNOWN",
+            "patient_name": None,
+            "date": None,
+            "time": None,
+            "time_preference": None,
+            "reason": None,
+            "patient_age": None,
+            "patient_location": None,
+            "consultation_type": None,
+            "id_card": None,
+            "id_card_image": False,
+            "contact_number": None,
+            "patient_details": None,
+            "needs_more_info": True,
+            "booking_ready": False,
+            "payment_pending": False,
+            "no_show_response_type": None,
+            "language": "english",
+            "audio_script": None,
+            "reply": clean_patient_reply(salvaged),
+        }
+
+    logger.warning(f"AI response not valid JSON (len={len(raw)}): {raw[:200]}")
     return {
         "intent": "UNKNOWN",
         "patient_name": None,

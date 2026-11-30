@@ -322,6 +322,16 @@ def init_scheduler():
         replace_existing=True,
     )
 
+    from backend.promo import run_app_promo_tick
+    scheduler.add_job(
+        run_app_promo_tick,
+        trigger=CronTrigger(minute="*/2"),
+        id="app_promo_tick",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+
     scheduler.start()
     logger.info("Scheduler started")
 

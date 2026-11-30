@@ -45,6 +45,8 @@ async function downloadMedia(sock, msg) {
     } else if (audioMsg) {
         mimetype = audioMsg.mimetype || 'audio/ogg';
         filename = `voice_${timestamp}.ogg`;
+    } else if (msg.message?.videoMessage) {
+        filename = `video_${timestamp}.mp4`;
     } else {
         filename = `media_${timestamp}`;
     }

@@ -119,6 +119,29 @@ async def verify_api_key(x_api_key: str = Header(None)):
         raise HTTPException(status_code=403, detail="Invalid API key")
 
 
+class PromoCommand(BaseModel):
+    action: str
+
+
+class PromoVideoSaved(BaseModel):
+    phone: str
+
+
+@app.post("/promo/command")
+async def promo_command(payload: PromoCommand):
+    """Owner WhatsApp commands: promo status | stop | start."""
+    from backend.promo import handle_command
+    return {"reply": handle_command(payload.action.lower())}
+
+
+@app.post("/promo/video-saved")
+async def promo_video_saved(payload: PromoVideoSaved):
+    """The bot saved the owner's app video; send them a preview in the background."""
+    from backend.promo import send_preview
+    asyncio.create_task(send_preview(payload.phone))
+    return {"ok": True}
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok", "clinic": settings.CLINIC_NAME}

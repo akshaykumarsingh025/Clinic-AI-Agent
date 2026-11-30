@@ -6,7 +6,7 @@ import fs from 'fs';
 import express from 'express';
 import dns from 'dns';
 import { downloadMedia } from './downloader.js';
-import { sendText, sendAudio, sendButtons, sendDocument, setActiveSocket, withTimeout } from './sender.js';
+import { sendText, sendAudio, sendVideo, sendButtons, sendDocument, setActiveSocket, withTimeout, isBotSentId } from './sender.js';
 
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
@@ -17,6 +17,11 @@ const __dirname = path.dirname(__filename);
 const FASTAPI_URL = process.env.FASTAPI_URL || 'http://localhost:8000';
 const AUTH_FOLDER = process.env.WHATSAPP_AUTH_FOLDER || path.join(__dirname, 'auth_info');
 const KEEPALIVE_PHONE = process.env.KEEPALIVE_PHONE || '919871208803';
+// Owner numbers: a video they send becomes the app-promo video, and they can
+// control the app broadcast with "promo status" / "promo stop" / "promo start".
+const PROMO_ADMIN_PHONES = (process.env.PROMO_ADMIN_PHONES || '919871208803')
+    .split(',').map(p => p.replace(/[^0-9]/g, '')).filter(Boolean);
+const PROMO_VIDEO_PATH = path.join(__dirname, '..', 'promo', 'app_video.mp4');
 const KEEPALIVE_INTERVAL_MS = parseInt(process.env.KEEPALIVE_INTERVAL_MS) || 3 * 60 * 1000;
 const MAX_DECRYPTION_FAILS = 5;
 const DECRYPTION_FAIL_WINDOW_MS = 60000;
@@ -451,6 +456,13 @@ async function connectWhatsApp() {
             }
 
             if (msg.key.fromMe) {
+                // Messages the bot itself sent are already saved as assistant replies
+                // by the backend — tracking them as staff messages again would feed
+                // the bot's own words back into its AI history and poison it.
+                if (msgId && isBotSentId(msgId)) {
+                    console.log(`[whatsapp] Bot's own message ignored for staff tracking: "${String(msgId).slice(0, 20)}"`);
+                    continue;
+                }
                 let staffText = '';
                 if (msg.message.conversation) {
                     staffText = msg.message.conversation;
@@ -587,7 +599,36 @@ async function connectWhatsApp() {
                 }
             }
 
+            const isPromoAdmin = PROMO_ADMIN_PHONES.includes(phone);
+
+            // ── Owner: "promo status|stop|start" controls the app broadcast ──
+            const promoCmd = isPromoAdmin && messageText.trim().match(/^promo\s+(status|stop|start)$/i);
+            if (promoCmd) {
+                try {
+                    const r = await axios.post(`${FASTAPI_URL}/promo/command`, { action: promoCmd[1].toLowerCase() }, { timeout: 30000 });
+                    await sendText(sock, senderJid, r.data?.reply || 'Done.');
+                } catch (err) {
+                    console.error('[promo] Command failed:', err.message);
+                    await sendText(sock, senderJid, `Promo command failed: ${err.message}`);
+                }
+                continue;
+            }
+
             const videoMsg = msg.message.videoMessage;
+            // ── Owner sent a video: save it as the app-promo video, send a preview ──
+            if (videoMsg && isPromoAdmin) {
+                try {
+                    const videoPath = await withTimeout(downloadMedia(sock, msg), MEDIA_DOWNLOAD_TIMEOUT_MS, 'Media download');
+                    fs.mkdirSync(path.dirname(PROMO_VIDEO_PATH), { recursive: true });
+                    fs.copyFileSync(videoPath, PROMO_VIDEO_PATH);
+                    console.log(`[promo] Owner video saved as promo video: ${PROMO_VIDEO_PATH}`);
+                    await axios.post(`${FASTAPI_URL}/promo/video-saved`, { phone }, { timeout: 30000 });
+                } catch (err) {
+                    console.error('[promo] Saving owner video failed:', err.message);
+                    await sendText(sock, senderJid, `Could not save the app video: ${err.message}. Please send it again.`);
+                }
+                continue;
+            }
             if (videoMsg) {
                 if (!messageText && videoMsg.caption) {
                     messageText = videoMsg.caption;
@@ -886,6 +927,36 @@ app.post('/send/buttons', async (req, res) => {
         if (!currentSock) return res.status(503).json({ error: 'WhatsApp not connected' });
         await sendButtons(currentSock, phone, text, buttons);
         res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// Used by the app broadcast: with wait=true the response says whether the
+// message really went out ({ delivered: true|false }), not just that it was queued.
+app.post('/send/text-confirmed', async (req, res) => {
+    try {
+        const { phone, text } = req.body;
+        if (!currentSock || connectionStatus !== 'open') return res.status(503).json({ error: 'WhatsApp not connected' });
+        const jid = phone.includes('@') ? phone : `${phone}@s.whatsapp.net`;
+        try { await currentSock.sendPresenceUpdate('composing', jid); } catch (e) {}
+        await new Promise(r => setTimeout(r, 2000 + Math.random() * 3000));
+        const delivered = await sendText(currentSock, jid, text, { wait: true });
+        try { await currentSock.sendPresenceUpdate('paused', jid); } catch (e) {}
+        res.json({ delivered });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/send/video', async (req, res) => {
+    try {
+        const { phone, file_path, caption } = req.body;
+        if (!currentSock || connectionStatus !== 'open') return res.status(503).json({ error: 'WhatsApp not connected' });
+        if (!file_path) return res.status(400).json({ error: 'file_path is required' });
+        const jid = phone.includes('@') ? phone : `${phone}@s.whatsapp.net`;
+        const delivered = await sendVideo(currentSock, jid, file_path, caption, { wait: true });
+        res.json({ delivered });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
