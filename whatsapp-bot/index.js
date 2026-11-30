@@ -6,7 +6,7 @@ import fs from 'fs';
 import express from 'express';
 import dns from 'dns';
 import { downloadMedia } from './downloader.js';
-import { sendText, sendAudio, sendVideo, sendButtons, sendDocument, setActiveSocket, withTimeout, isBotSentId } from './sender.js';
+import { sendText, sendAudio, sendVideo, sendImage, sendButtons, sendDocument, setActiveSocket, withTimeout, isBotSentId } from './sender.js';
 
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
@@ -17,11 +17,12 @@ const __dirname = path.dirname(__filename);
 const FASTAPI_URL = process.env.FASTAPI_URL || 'http://localhost:8000';
 const AUTH_FOLDER = process.env.WHATSAPP_AUTH_FOLDER || path.join(__dirname, 'auth_info');
 const KEEPALIVE_PHONE = process.env.KEEPALIVE_PHONE || '919871208803';
-// Owner numbers: a video they send becomes the app-promo video, and they can
+// Owner numbers: a video/image they send becomes the app-promo video/poster, and they can
 // control the app broadcast with "promo status" / "promo stop" / "promo start".
 const PROMO_ADMIN_PHONES = (process.env.PROMO_ADMIN_PHONES || '919871208803')
     .split(',').map(p => p.replace(/[^0-9]/g, '')).filter(Boolean);
 const PROMO_VIDEO_PATH = path.join(__dirname, '..', 'promo', 'app_video.mp4');
+const PROMO_POSTER_PATH = path.join(__dirname, '..', 'promo', 'app_poster.jpg');
 const KEEPALIVE_INTERVAL_MS = parseInt(process.env.KEEPALIVE_INTERVAL_MS) || 3 * 60 * 1000;
 const MAX_DECRYPTION_FAILS = 5;
 const DECRYPTION_FAIL_WINDOW_MS = 60000;
@@ -494,6 +495,17 @@ async function connectWhatsApp() {
                 continue;
             }
 
+            // Unwrap disappearing / view-once / document-with-caption wrappers, otherwise
+            // their content (e.g. a video in a disappearing-messages chat) is silently dropped.
+            for (let depth = 0; depth < 3; depth++) {
+                const m = msg.message;
+                const inner = m.ephemeralMessage?.message || m.viewOnceMessage?.message
+                    || m.viewOnceMessageV2?.message || m.viewOnceMessageV2Extension?.message
+                    || m.documentWithCaptionMessage?.message;
+                if (!inner) break;
+                msg.message = inner;
+            }
+
             const IGNORE_MESSAGE_TYPES = ['protocolMessage', 'reactionMessage', 'stickerMessage', 'contactMessage', 'contactsArrayMessage', 'locationMessage', 'liveLocationMessage'];
             const msgKeys = Object.keys(msg.message);
             const isOnlyIgnored = msgKeys.every(k => IGNORE_MESSAGE_TYPES.includes(k));
@@ -615,17 +627,24 @@ async function connectWhatsApp() {
             }
 
             const videoMsg = msg.message.videoMessage;
-            // ── Owner sent a video: save it as the app-promo video, send a preview ──
-            if (videoMsg && isPromoAdmin) {
+            // ── Owner sent a video or image (also as a file): save it as the app-promo video/poster ──
+            const ownerDocMime = msg.message.documentMessage?.mimetype || '';
+            const ownerVideo = isPromoAdmin && (videoMsg || (ownerDocMime.startsWith('video/') && imagePath));
+            const ownerImage = isPromoAdmin && !ownerVideo && imagePath && (imageMsg || ownerDocMime.startsWith('image/'));
+            if (ownerVideo || ownerImage) {
+                const kind = ownerVideo ? 'video' : 'poster';
                 try {
-                    const videoPath = await withTimeout(downloadMedia(sock, msg), MEDIA_DOWNLOAD_TIMEOUT_MS, 'Media download');
-                    fs.mkdirSync(path.dirname(PROMO_VIDEO_PATH), { recursive: true });
-                    fs.copyFileSync(videoPath, PROMO_VIDEO_PATH);
-                    console.log(`[promo] Owner video saved as promo video: ${PROMO_VIDEO_PATH}`);
-                    await axios.post(`${FASTAPI_URL}/promo/video-saved`, { phone }, { timeout: 30000 });
+                    const srcPath = videoMsg
+                        ? await withTimeout(downloadMedia(sock, msg), MEDIA_DOWNLOAD_TIMEOUT_MS, 'Media download')
+                        : imagePath;
+                    const destPath = ownerVideo ? PROMO_VIDEO_PATH : PROMO_POSTER_PATH;
+                    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+                    fs.copyFileSync(srcPath, destPath);
+                    console.log(`[promo] Owner ${kind} saved for the app broadcast: ${destPath}`);
+                    await axios.post(`${FASTAPI_URL}/promo/media-saved`, { phone }, { timeout: 30000 });
                 } catch (err) {
-                    console.error('[promo] Saving owner video failed:', err.message);
-                    await sendText(sock, senderJid, `Could not save the app video: ${err.message}. Please send it again.`);
+                    console.error(`[promo] Saving owner ${kind} failed:`, err.message);
+                    await sendText(sock, senderJid, `Could not save the app ${kind}: ${err.message}. Please send it again.`);
                 }
                 continue;
             }
@@ -943,6 +962,19 @@ app.post('/send/text-confirmed', async (req, res) => {
         await new Promise(r => setTimeout(r, 2000 + Math.random() * 3000));
         const delivered = await sendText(currentSock, jid, text, { wait: true });
         try { await currentSock.sendPresenceUpdate('paused', jid); } catch (e) {}
+        res.json({ delivered });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/send/image', async (req, res) => {
+    try {
+        const { phone, file_path, caption } = req.body;
+        if (!currentSock || connectionStatus !== 'open') return res.status(503).json({ error: 'WhatsApp not connected' });
+        if (!file_path) return res.status(400).json({ error: 'file_path is required' });
+        const jid = phone.includes('@') ? phone : `${phone}@s.whatsapp.net`;
+        const delivered = await sendImage(currentSock, jid, file_path, caption, { wait: true });
         res.json({ delivered });
     } catch (err) {
         res.status(500).json({ error: err.message });

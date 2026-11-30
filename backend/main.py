@@ -123,7 +123,7 @@ class PromoCommand(BaseModel):
     action: str
 
 
-class PromoVideoSaved(BaseModel):
+class PromoMediaSaved(BaseModel):
     phone: str
 
 
@@ -134,9 +134,9 @@ async def promo_command(payload: PromoCommand):
     return {"reply": handle_command(payload.action.lower())}
 
 
-@app.post("/promo/video-saved")
-async def promo_video_saved(payload: PromoVideoSaved):
-    """The bot saved the owner's app video; send them a preview in the background."""
+@app.post("/promo/media-saved")
+async def promo_media_saved(payload: PromoMediaSaved):
+    """The bot saved the owner's app video/poster; send them a preview in the background."""
     from backend.promo import send_preview
     asyncio.create_task(send_preview(payload.phone))
     return {"ok": True}

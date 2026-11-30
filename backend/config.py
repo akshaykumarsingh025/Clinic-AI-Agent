@@ -56,6 +56,7 @@ class Settings:
         self.PROMO_ENABLED: bool = os.getenv("PROMO_ENABLED", "true").lower() in ("1", "true", "yes", "on")
         self.PROMO_APP_LINK: str = os.getenv("PROMO_APP_LINK", "https://play.google.com/store/apps/details?id=com.nirognaari.app")
         self.PROMO_VIDEO_PATH: str = os.getenv("PROMO_VIDEO_PATH", "./promo/app_video.mp4")
+        self.PROMO_POSTER_PATH: str = os.getenv("PROMO_POSTER_PATH", "./promo/app_poster.jpg")
         self.PROMO_ADMIN_PHONES: list[str] = [p.strip() for p in os.getenv("PROMO_ADMIN_PHONES", "919871208803").split(",") if p.strip()]
         self.PROMO_START_PER_DAY: int = int(os.getenv("PROMO_START_PER_DAY", "20"))
         self.PROMO_RAMP_PER_DAY: int = int(os.getenv("PROMO_RAMP_PER_DAY", "5"))

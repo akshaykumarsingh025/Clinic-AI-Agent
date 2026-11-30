@@ -88,3 +88,14 @@ async def send_video_confirmed(phone: str, file_path: str, caption: str = None) 
         response = await client.post(f"{BOT_URL}/send/video", json=payload)
         response.raise_for_status()
         return bool(response.json().get("delivered"))
+
+
+async def send_image_confirmed(phone: str, file_path: str, caption: str = None) -> bool:
+    """Send an image and wait until WhatsApp actually accepted it. Returns delivered."""
+    payload = {"phone": phone, "file_path": file_path}
+    if caption:
+        payload["caption"] = caption
+    async with httpx.AsyncClient(timeout=300.0) as client:
+        response = await client.post(f"{BOT_URL}/send/image", json=payload)
+        response.raise_for_status()
+        return bool(response.json().get("delivered"))

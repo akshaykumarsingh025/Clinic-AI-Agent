@@ -115,6 +115,21 @@ async function sendText(sock, phone, text, { wait = false } = {}) {
     if (wait) return done;
 }
 
+async function sendImage(sock, phone, filePath, caption, { wait = false } = {}) {
+    if (!fs.existsSync(filePath)) {
+        throw new Error(`Image file not found: ${filePath}`);
+    }
+    const jid = toJid(phone);
+    const imageBuffer = fs.readFileSync(filePath);
+    const msgPayload = { image: imageBuffer };
+    if (caption) msgPayload.caption = caption;
+    const done = enqueue(sock, jid,
+        (s) => s.sendMessage(jid, msgPayload, { mediaUploadTimeoutMs: MEDIA_UPLOAD_TIMEOUT_MS }),
+        'image', 2, MEDIA_SEND_TIMEOUT_MS
+    );
+    if (wait) return done;
+}
+
 async function sendVideo(sock, phone, filePath, caption, { wait = false } = {}) {
     if (!fs.existsSync(filePath)) {
         throw new Error(`Video file not found: ${filePath}`);
@@ -255,4 +270,4 @@ async function sendDocument(sock, phone, filePath, fileName, caption) {
     );
 }
 
-export { sendText, sendAudio, sendVideo, sendButtons, sendDocument, setActiveSocket, withTimeout, isBotSentId };
+export { sendText, sendAudio, sendVideo, sendImage, sendButtons, sendDocument, setActiveSocket, withTimeout, isBotSentId };

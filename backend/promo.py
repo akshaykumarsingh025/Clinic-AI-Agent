@@ -1,8 +1,9 @@
 """Nirog Naari app broadcast.
 
-Sends the app video + a warm message to everyone who has ever messaged the
-clinic, slowly over many days, and to every new patient once their first chat
-goes quiet. Built to keep the WhatsApp number safe:
+Sends three things: the app video, then the app ad poster with a short warm
+caption carrying the Play Store link. Goes to everyone who has ever messaged
+the clinic, slowly over many days, and to every new patient once their first
+chat goes quiet. Built to keep the WhatsApp number safe:
 
 - only people who messaged us first (never cold numbers), most recent first
 - one person per tick, a random 6-14 min gap, only 10:30-19:30 IST
@@ -10,7 +11,8 @@ goes quiet. Built to keep the WhatsApp number safe:
 - never while a patient is mid-conversation (30 min quiet first)
 - greeting varies and uses the patient's name, so messages aren't identical
 - each number gets it once; pauses for the day after repeated failures
-- the owner can send "promo status" / "promo stop" / "promo start" on WhatsApp
+- the owner sends the video and poster to the bot on WhatsApp, and can send
+  "promo status" / "promo stop" / "promo start"
 """
 import asyncio
 import logging
@@ -32,7 +34,7 @@ PAUSE_AFTER_FAILURES = 3
 # Clinic/test numbers that must never get the broadcast
 _EXCLUDED_EXTRA = {"919876543210", "918595454097", "918595954095", "918595954097"}
 
-VIDEO_CAPTION = "🌸 Nirog Naari app – Dr. Deepika Singh ki taraf se aapke liye"
+VIDEO_CAPTION = "🌸 Nirog Naari – Women's Health App by Dr. Deepika Singh"
 
 GREETINGS = [
     "Namaste {name} 🌸",
@@ -40,37 +42,26 @@ GREETINGS = [
     "Hello {name} 🌷",
 ]
 
-MESSAGE_BODY = """Dr. Deepika Singh ki taraf se aapke liye ek khushkhabri 💐
+# Sent as the poster's caption, so it must stay under WhatsApp's ~1024 chars.
+MESSAGE_BODY = """Dr. Deepika Singh (MD, AIIMS) ki taraf se aapke liye ek chhota sa tohfa 💐
 
-Humne har mahila aur beti ke liye *Nirog Naari* app banaya hai – aur ise download karna bilkul *FREE* hai 🎉
+*Nirog Naari* – har umar ki naari ke liye women's health app 👩‍👧
+Jo sawaal poochhne mein jhijhak ho, ab seedha lady doctor se poochhiye – ghar baithe, apni bhasha mein 🙏
 
-📱 *Is app mein aap kya kar sakti hain:*
-
-🩺 *Dr. Deepika se judiye*
-• Clinic visit ya online video consultation (₹199) book karein
-• Sirf ₹9 mein Dr. Deepika se apna sawaal poochhein – 24 ghante mein unka likha hua jawab. Jawab na aaye to ₹9 wapas
-• Apni prescription app mein hi dekhein
-
-🌸 *Apni sehat ka dhyan rakhein*
-• Period tracker – agla period aur fertile days ka andaaza
-• Pregnancy tracker – har hafte ki jaankari aur due date
-• PCOS check, BMI, aur weight, BP, sugar ka record
-
-🧪 *Lab report aasaan bhasha mein*
-• Report ki photo lijiye, har value simple shabdon mein samjhiye
-• Purani aur nayi report compare karein
-
-💊 *Aur bhi bahut kuch*
-• Dawai ka reminder – ek tap mein "Taken"
-• PCOS, pregnancy, thyroid ke diet plans
+✨ *App mein kya milega:*
+• Dr. Deepika se sawaal – likha hua jawab 24 ghante mein
+• Ghar baithe video consult
+• Period aur pregnancy tracker
+• Lab report ka matlab aasaan Hindi mein
+• PCOS check, dawai reminder aur diet plans
 • Dr. Deepika ke health videos
 
-🔒 Aapki jaankari safe aur private rehti hai. App Hindi aur English dono mein hai.
+🔒 Aapki jaankari safe aur private · Hindi aur English dono mein
 
-👇 *Abhi download kijiye:*
+📲 *Download bilkul FREE:*
 {link}
 
-Apni maa, behen aur saheliyon ke saath bhi zaroor share kijiye 💕
+Apni maa, behen, beti aur saheliyon ko bhi zaroor bhejiye 💕
 Swasth rahiye, khush rahiye 🌷
 – Dr. Deepika Singh Clinic"""
 
@@ -130,6 +121,20 @@ def _launch_at_utc() -> str:
 
 def video_path() -> str:
     return os.path.abspath(settings.PROMO_VIDEO_PATH)
+
+
+def poster_path() -> str:
+    return os.path.abspath(settings.PROMO_POSTER_PATH)
+
+
+def missing_media() -> list[str]:
+    """What the owner still has to send before the broadcast can start."""
+    missing = []
+    if not os.path.exists(video_path()):
+        missing.append("video")
+    if not os.path.exists(poster_path()):
+        missing.append("poster")
+    return missing
 
 
 def _patient_first_name(phone: str) -> str | None:
@@ -270,15 +275,16 @@ async def _bot_connected() -> bool:
 
 
 async def send_promo_to(phone: str, message: str) -> tuple[bool, str | None]:
-    """Video first, then the message (so the text with the link shows last)."""
-    from backend.whatsapp_sender import send_text_confirmed, send_video_confirmed
+    """Video first, then the poster with the message + link as its caption,
+    so the text with the link is the last thing in the chat."""
+    from backend.whatsapp_sender import send_image_confirmed, send_video_confirmed
 
     try:
         if not await send_video_confirmed(phone, video_path(), VIDEO_CAPTION):
             return False, "video not delivered"
         await asyncio.sleep(random.uniform(4, 9))
-        if not await send_text_confirmed(phone, message):
-            return False, "text not delivered (video was sent)"
+        if not await send_image_confirmed(phone, poster_path(), message):
+            return False, "poster not delivered (video was sent)"
         return True, None
     except Exception as e:
         return False, str(e)[:300]
@@ -310,12 +316,13 @@ async def run_app_promo_tick():
             return
         if (_get_setting("promo_paused_until") or "") > now.strftime("%Y-%m-%d"):
             return
-        if not os.path.exists(video_path()):
-            return  # waiting for the owner to send the app video on WhatsApp
+        if missing_media():
+            return  # waiting for the owner to send the app video + poster on WhatsApp
 
         if _next_send_at is None:
             last = _last_sent_at()
-            _next_send_at = (last + _random_gap()) if last else now
+            # Very first send waits 10 min so the owner can check the preview
+            _next_send_at = (last + _random_gap()) if last else now + timedelta(minutes=10)
         if now < _next_send_at:
             return
 
@@ -375,6 +382,7 @@ def status_text() -> str:
         f"State: {'ON ✅' if settings.PROMO_ENABLED else 'STOPPED ⏸'}"
         + (f" (paused until {paused})" if paused > now.strftime('%Y-%m-%d') else ""),
         f"Video: {'saved ✅' if os.path.exists(video_path()) else 'missing ❌ – send the app video here'}",
+        f"Poster: {'saved ✅' if os.path.exists(poster_path()) else 'missing ❌ – send the app poster here'}",
         f"Sent so far: {counts.get('sent', 0)}",
         f"Sent today: {_sent_today(now)} / {_daily_cap(now)}",
         f"Still to send: ~{remaining}",
@@ -398,12 +406,20 @@ def handle_command(action: str) -> str:
 
 
 async def send_preview(admin_phone: str):
-    """After the owner sends the video: show exactly what patients will get."""
+    """After the owner sends the video/poster: show exactly what patients will get."""
     from backend.whatsapp_sender import send_text
+
+    missing = missing_media()
+    if missing:
+        await send_text(
+            admin_phone,
+            f"✅ Saved. Now send the app {' and '.join(missing)} – the broadcast starts once both video and poster are saved.",
+        )
+        return
 
     ok, err = await send_promo_to(admin_phone, build_message(admin_phone))
     if not ok:
-        await send_text(admin_phone, f"✅ Video saved, but the preview failed to send: {err}")
+        await send_text(admin_phone, f"✅ Saved, but the preview failed to send: {err}")
         return
     await asyncio.sleep(3)
     await send_text(
