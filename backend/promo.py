@@ -176,17 +176,18 @@ def _sent_today(now: datetime) -> int:
 
 
 def _daily_cap(now: datetime) -> int:
-    """Starts at PROMO_START_PER_DAY on the first sending day, +RAMP each day."""
+    """Starts at PROMO_START_PER_DAY, +RAMP for each earlier day that actually
+    had sends (days the bot was offline don't count, so the pace never jumps)."""
     conn = get_db()
     try:
         row = conn.execute(
-            "SELECT MIN(substr(sent_at, 1, 10)) AS d FROM app_promo WHERE status = 'sent' AND is_new_patient = 0"
+            "SELECT COUNT(DISTINCT substr(sent_at, 1, 10)) AS n FROM app_promo "
+            "WHERE status = 'sent' AND is_new_patient = 0 AND substr(sent_at, 1, 10) < ?",
+            (now.strftime("%Y-%m-%d"),),
         ).fetchone()
     finally:
         conn.close()
-    day_index = 0
-    if row and row["d"]:
-        day_index = max(0, (now.date() - datetime.strptime(row["d"], "%Y-%m-%d").date()).days)
+    day_index = row["n"] if row else 0
     return min(settings.PROMO_MAX_PER_DAY, settings.PROMO_START_PER_DAY + settings.PROMO_RAMP_PER_DAY * day_index)
 
 

@@ -24,8 +24,15 @@ const PROMO_ADMIN_PHONES = (process.env.PROMO_ADMIN_PHONES || '919871208803')
 const PROMO_VIDEO_PATH = path.join(__dirname, '..', 'promo', 'app_video.mp4');
 const PROMO_POSTER_PATH = path.join(__dirname, '..', 'promo', 'app_poster.jpg');
 const KEEPALIVE_INTERVAL_MS = parseInt(process.env.KEEPALIVE_INTERVAL_MS) || 3 * 60 * 1000;
-const MAX_DECRYPTION_FAILS = 5;
+// "Bad MAC" / "Failed to decrypt" errors are routine (a contact changed phone,
+// group or status messages, messaging new people) and Baileys recovers by
+// itself via retry receipts. They used to wipe the whole login after 5 in a
+// minute, which logged the bot out (2026-11-30) and forced a re-link. Now a
+// burst only triggers a plain reconnect that keeps the login, at most every 15 min.
+const MAX_DECRYPTION_FAILS = 20;
 const DECRYPTION_FAIL_WINDOW_MS = 60000;
+const DECRYPTION_RECONNECT_COOLDOWN_MS = 15 * 60 * 1000;
+let lastDecryptionReconnect = 0;
 
 let currentSock = null;
 let isReconnecting = false;
@@ -101,8 +108,10 @@ function recordDecryptionFail() {
     decryptionFails = decryptionFails.filter(t => now - t < DECRYPTION_FAIL_WINDOW_MS);
     console.log(`[whatsapp] Decryption failure (${decryptionFails.length}/${MAX_DECRYPTION_FAILS})`);
 
-    if (decryptionFails.length >= MAX_DECRYPTION_FAILS) {
-        deleteAuthAndReconnect(`${MAX_DECRYPTION_FAILS} decryption errors in ${DECRYPTION_FAIL_WINDOW_MS / 1000}s`);
+    if (decryptionFails.length >= MAX_DECRYPTION_FAILS && now - lastDecryptionReconnect > DECRYPTION_RECONNECT_COOLDOWN_MS) {
+        lastDecryptionReconnect = now;
+        decryptionFails = [];
+        restartSocket(`${MAX_DECRYPTION_FAILS} decryption errors in ${DECRYPTION_FAIL_WINDOW_MS / 1000}s (login kept)`);
     }
 }
 
@@ -236,13 +245,17 @@ async function deleteAuthAndReconnect(reason) {
     connectionStatus = 'resetting';
     console.log(`[whatsapp] Resetting auth session: ${reason}`);
 
+    // Move the login aside instead of deleting it, so it can be restored by
+    // renaming the backup folder back to auth_info if the reset was a mistake.
     try {
         if (fs.existsSync(AUTH_FOLDER)) {
-            fs.rmSync(AUTH_FOLDER, { recursive: true, force: true });
-            console.log('[whatsapp] Deleted auth_info folder');
+            const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
+            const backup = path.join(path.dirname(AUTH_FOLDER), `auth_info_backup_${stamp}`);
+            fs.renameSync(AUTH_FOLDER, backup);
+            console.log(`[whatsapp] Moved auth_info to ${backup}`);
         }
     } catch (err) {
-        console.error('[whatsapp] Failed to delete auth folder:', err.message);
+        console.error('[whatsapp] Failed to move auth folder aside:', err.message);
     }
 
     decryptionFails = [];
