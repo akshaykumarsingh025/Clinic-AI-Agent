@@ -9,7 +9,7 @@ chat goes quiet. Built to keep the WhatsApp number safe:
 - one person per tick, a random 6-14 min gap, only 10:30-19:30 IST
 - a daily cap that starts small (20) and ramps up (+5/day, max 50)
 - never while a patient is mid-conversation (30 min quiet first)
-- greeting varies and uses the patient's name, so messages aren't identical
+- greeting varies (no names - the names on record are often wrong)
 - each number gets it once; pauses for the day after repeated failures
 - the owner sends the video and poster to the bot on WhatsApp, and can send
   "promo status" / "promo stop" / "promo start"
@@ -36,10 +36,11 @@ _EXCLUDED_EXTRA = {"919876543210", "918595454097", "918595954095", "918595954097
 
 VIDEO_CAPTION = "🌸 Nirog Naari – Women's Health App by Dr. Deepika Singh"
 
+# No names: the names on record are often wrong (someone booked for a relative, typos).
 GREETINGS = [
-    "Namaste {name} 🌸",
-    "Namaste {name} 🙏",
-    "Hello {name} 🌷",
+    "Namaste 🌸",
+    "Namaste 🙏",
+    "Namaste ji 🌷",
 ]
 
 # Sent as the poster's caption, so it must stay under WhatsApp's ~1024 chars.
@@ -137,23 +138,8 @@ def missing_media() -> list[str]:
     return missing
 
 
-def _patient_first_name(phone: str) -> str | None:
-    conn = get_db()
-    try:
-        row = conn.execute("SELECT name FROM patients WHERE phone = ?", (phone,)).fetchone()
-    finally:
-        conn.close()
-    name = (row["name"] if row else "") or ""
-    first = name.strip().split(" ")[0] if name.strip() else ""
-    if not first or not first.replace(".", "").isalpha() or len(first) < 2:
-        return None
-    return first.capitalize()
-
-
 def build_message(phone: str) -> str:
-    first = _patient_first_name(phone)
-    name = f"{first} ji" if first else "ji"
-    greeting = random.choice(GREETINGS).format(name=name)
+    greeting = random.choice(GREETINGS)
     return f"{greeting}\n\n" + MESSAGE_BODY.format(link=settings.PROMO_APP_LINK)
 
 
